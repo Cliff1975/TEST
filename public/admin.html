@@ -59,7 +59,7 @@
   function render() {
     const q = $('q').value.toLowerCase(), fs = $('fStartup').value, fp = $('fPrio').value;
     const list = rows.filter(r => (!fs || r.startup_name === fs) && (!fp || r.priority === fp) &&
-      (!q || [r.contact_name,r.company,r.job_title,r.meeting_outcome,r.email,r.startup_name].join(' ').toLowerCase().includes(q)));
+      (!q || [r.contact_name,r.company,r.job_title,r.meeting_outcome,r.email,r.phone,r.startup_name].join(' ').toLowerCase().includes(q)));
     const n = k => rows.filter(r => r.priority === k).length;
     $('stats').innerHTML = [
       [rows.length, 'Contacts'], [new Set(rows.map(r=>r.startup_name)).size, 'Startups reporting'],
@@ -85,10 +85,15 @@
         <div class="links" style="margin-top:8px">
           ${r.email ? `<a href="mailto:${esc(r.email)}">${esc(r.email)}</a>` : ''}
           ${r.phone ? `<a href="tel:${esc(r.phone)}">${esc(r.phone)}</a>` : ''}
+          ${r.other_phone ? `<a href="tel:${esc(r.other_phone)}">${esc(r.other_phone)}</a>` : ''}
           ${r.website ? `<a href="${esc(href(r.website))}" target="_blank" rel="noopener">${esc(r.website)}</a>` : ''}
           ${r.linkedin ? `<a href="${esc(href(r.linkedin))}" target="_blank" rel="noopener">LinkedIn</a>` : ''}
         </div>
-        <div style="text-align:right"><button class="del" data-id="${r.id}">Delete</button></div>
+        ${r.address ? `<div class="meta" style="margin-top:6px">📍 ${esc(r.address)}</div>` : ''}
+        <div class="cardimgs" id="ci-${r.id}" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:10px"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">
+          ${r.has_card ? `<button class="del" style="color:var(--red);font-weight:600" data-card="${r.id}">View business card</button>` : '<span></span>'}
+          <button class="del" data-id="${r.id}">Delete</button></div>
       </div>`).join('') : '<div class="card" style="text-align:center;color:var(--muted)">No contacts yet.</div>';
   }
   $('loginBtn').onclick = () => { pw = $('pw').value; load().catch(() => { $('loginMsg').className = 'msg err'; $('loginMsg').textContent = 'Wrong password.'; }); };
@@ -101,13 +106,24 @@
     a.href = URL.createObjectURL(b); a.download = 'gitex-contacts-' + new Date().toISOString().slice(0,10) + '.csv'; a.click();
   };
   $('list').addEventListener('click', async e => {
+    const cid = e.target.dataset.card;
+    if (cid) {
+      const box = $('ci-' + cid);
+      if (box.innerHTML) { box.innerHTML = ''; e.target.textContent = 'View business card'; return; }
+      e.target.textContent = 'Loading…';
+      const r = await fetch('/api/admin/contacts/' + cid + '/card', { headers: { 'x-admin-password': pw } });
+      const j = await r.json();
+      box.innerHTML = [j.card_front, j.card_back].filter(Boolean).map(src => `<img src="${src}" alt="Business card" style="width:100%;border-radius:10px;border:1px solid var(--line)">`).join('');
+      e.target.textContent = 'Hide business card';
+      return;
+    }
     const id = e.target.dataset.id; if (!id) return;
     if (!confirm('Delete this contact permanently?')) return;
     await fetch('/api/admin/contacts/' + id, { method: 'DELETE', headers: { 'x-admin-password': pw } });
     load();
   });
   if (pw) load().catch(() => sessionStorage.removeItem('csa_admin'));
-  setInterval(() => { if (pw && !document.hidden) load().catch(()=>{}); }, 60000);
+  setInterval(() => { if (pw && !document.hidden && !document.querySelector('.cardimgs img')) load().catch(()=>{}); }, 60000);
 })();
 </script>
 </body>

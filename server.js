@@ -39,12 +39,16 @@ async function migrate() {
       card_text TEXT
     );
     CREATE INDEX IF NOT EXISTS contacts_startup_idx ON contacts (startup_name);
+    ALTER TABLE contacts ADD COLUMN IF NOT EXISTS card_front TEXT;
+    ALTER TABLE contacts ADD COLUMN IF NOT EXISTS card_back TEXT;
+    ALTER TABLE contacts ADD COLUMN IF NOT EXISTS address TEXT;
+    ALTER TABLE contacts ADD COLUMN IF NOT EXISTS other_phone TEXT;
   `);
 }
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '200kb' }));
+app.use(express.json({ limit: '4mb' }));
 app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('Referrer-Policy', 'same-origin');
@@ -55,6 +59,7 @@ app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] })
 const long = { maxAge: '30d', immutable: true };
 app.use('/ocr/js', express.static(path.join(__dirname, 'node_modules/tesseract.js/dist'), long));
 app.use('/ocr/core', express.static(path.join(__dirname, 'node_modules/tesseract.js-core'), long));
+app.use('/ocr/qr', express.static(path.join(__dirname, 'node_modules/jsqr/dist'), long));
 app.use('/ocr/lang', express.static(path.join(__dirname, 'node_modules/@tesseract.js-data/eng/4.0.0_best_int'), long));
 
 // ---- helpers ----
@@ -62,6 +67,7 @@ const safeEq = (a, b) => {
   const A = Buffer.from(String(a)), B = Buffer.from(String(b));
   return A.length === B.length && crypto.timingSafeEqual(A, B);
 };
+const cleanImg = v => (typeof v === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(v) && v.length < 1_500_000 ? v : null);
 const clip = (v, n = 300) => (v == null ? null : String(v).trim().slice(0, n) || null);
 
 // simple in-memory rate limit per IP
@@ -105,6 +111,10 @@ app.post('/api/contacts', rateLimit(20, 60_000), async (req, res) => {
     consent: b.consent === true,
     source: b.source === 'scan' ? 'scan' : 'manual',
     card_text: clip(b.card_text, 3000),
+    address: clip(b.address, 400),
+    other_phone: clip(b.other_phone, 60),
+    card_front: cleanImg(b.card_front),
+    card_back: cleanImg(b.card_back),
   };
   if (!row.startup_name || !row.contact_name || !row.meeting_outcome)
     return res.status(400).json({ error: 'Startup name, contact name and meeting outcome are required.' });
@@ -123,9 +133,66 @@ app.post('/api/contacts', rateLimit(20, 60_000), async (req, res) => {
   }
 });
 
+// ---- AI business-card reading (Claude vision) ----
+const AI_KEY = process.env.ANTHROPIC_API_KEY || '';
+const AI_MODEL = process.env.AI_MODEL || 'claude-haiku-5-5';
+app.get('/api/config', (req, res) => res.json({ ai: !!AI_KEY }));
+
+const EXTRACT_PROMPT = `You are reading photos of one business card (front, and back if provided).
+Transcribe exactly what is printed. Do not guess or invent anything; leave a field as an empty string if it is not on the card.
+Return ONLY a JSON object with these keys:
+{"contact_name":"","job_title":"","company":"","email":"","phone":"","other_phone":"","website":"","linkedin":"","address":"","raw_text":""}
+Rules:
+- contact_name: the person's full name as printed (not the company).
+- phone: the mobile number if one is marked (M, Mob, Mobile, Cell, WhatsApp), otherwise the main number, in international format with + and country code if the card shows it, digits and spaces only.
+- other_phone: one other number (office/landline) if present.
+- company: the organisation name; include the legal suffix if printed (e.g. LLC, FZ-LLC, Inc.).
+- If the card is bilingual (e.g. English and Arabic), use the English text for the fields.
+- raw_text: every piece of text on the card, line by line, front then back.`;
+
+app.post('/api/extract', rateLimit(15, 60_000), async (req, res) => {
+  if (!AI_KEY) return res.status(503).json({ error: 'AI reading not configured' });
+  const imgs = (Array.isArray(req.body?.images) ? req.body.images : []).map(cleanImg).filter(Boolean).slice(0, 2);
+  if (!imgs.length) return res.status(400).json({ error: 'No card image received' });
+  const content = [];
+  imgs.forEach((d, i) => {
+    content.push({ type: 'text', text: i === 0 ? 'Front of the card:' : 'Back of the card:' });
+    content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: d.split(',')[1] } });
+  });
+  content.push({ type: 'text', text: EXTRACT_PROMPT });
+  try {
+    const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 30000);
+    const r = await fetch((process.env.AI_BASE_URL || 'https://api.anthropic.com') + '/v1/messages', {
+      method: 'POST', signal: ctrl.signal,
+      headers: { 'content-type': 'application/json', 'x-api-key': AI_KEY, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: AI_MODEL, max_tokens: 1200, temperature: 0, messages: [{ role: 'user', content }] }),
+    });
+    clearTimeout(timer);
+    const j = await r.json();
+    if (!r.ok) { console.error('AI error', r.status, j?.error?.message); return res.status(502).json({ error: 'AI reading failed' }); }
+    const text = (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+    const m = text.match(/\{[\s\S]*\}/);
+    if (!m) return res.status(502).json({ error: 'AI reading failed' });
+    const data = JSON.parse(m[0]);
+    const out = {};
+    for (const k of ['contact_name','job_title','company','email','phone','other_phone','website','linkedin','address','raw_text'])
+      out[k] = typeof data[k] === 'string' ? data[k].trim().slice(0, k === 'raw_text' ? 3000 : 300) : '';
+    res.json(out);
+  } catch (e) {
+    console.error('AI exception', e.message); res.status(502).json({ error: 'AI reading failed' });
+  }
+});
+
 app.get('/api/admin/contacts', rateLimit(60, 60_000), requireAdmin, async (req, res) => {
-  const r = await pool.query('SELECT * FROM contacts ORDER BY created_at DESC');
+  const r = await pool.query(`SELECT id, created_at, startup_name, submitted_by, contact_name, job_title, company, email, phone, other_phone,
+    website, linkedin, address, contact_type, meeting_outcome, support_needed, priority, consent, source,
+    (card_front IS NOT NULL OR card_back IS NOT NULL) AS has_card FROM contacts ORDER BY created_at DESC`);
   res.json(r.rows);
+});
+
+app.get('/api/admin/contacts/:id/card', rateLimit(120, 60_000), requireAdmin, async (req, res) => {
+  const r = await pool.query('SELECT card_front, card_back FROM contacts WHERE id = $1', [parseInt(req.params.id, 10)]);
+  res.json(r.rows[0] || {});
 });
 
 app.delete('/api/admin/contacts/:id', rateLimit(60, 60_000), requireAdmin, async (req, res) => {
@@ -134,8 +201,8 @@ app.delete('/api/admin/contacts/:id', rateLimit(60, 60_000), requireAdmin, async
 });
 
 app.get('/api/admin/export.csv', rateLimit(20, 60_000), requireAdmin, async (req, res) => {
-  const r = await pool.query('SELECT * FROM contacts ORDER BY startup_name, created_at');
-  const cols = ['id','created_at','startup_name','submitted_by','contact_name','job_title','company','email','phone','website','linkedin','contact_type','priority','meeting_outcome','support_needed','consent','source'];
+  const r = await pool.query('SELECT id, created_at, startup_name, submitted_by, contact_name, job_title, company, email, phone, other_phone, website, linkedin, address, contact_type, priority, meeting_outcome, support_needed, consent, source FROM contacts ORDER BY startup_name, created_at');
+  const cols = ['id','created_at','startup_name','submitted_by','contact_name','job_title','company','email','phone','other_phone','website','linkedin','address','contact_type','priority','meeting_outcome','support_needed','consent','source'];
   const esc = v => {
     if (v == null) return '';
     let s = v instanceof Date ? v.toISOString() : String(v);

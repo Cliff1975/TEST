@@ -43,21 +43,20 @@
     <input type="text" name="website_confirm" id="website_confirm" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px">
     <section class="card">
       <h2><span class="step">2</span>Add the contact</h2>
-      <p class="sub">Scan their business card, or type the details in.<br><small>Tip: lay the card flat, fill the screen with it, and avoid glare.</small></p>
+      <p class="sub">Scan their business card (front and back), or type the details in.</p>
       <div class="choice">
-        <label class="btn btn-primary" style="margin:0" for="cardFile">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="4"/></svg>
+        <button type="button" class="btn btn-primary" id="scanBtn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M7 12h10"/></svg>
           Scan business card
-        </label>
+        </button>
         <button type="button" class="btn btn-outline" id="manualBtn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>
           Type it in
         </button>
       </div>
-      <input type="file" id="cardFile" accept="image/*" capture="environment" class="hidden">
       <div class="progress" id="prog"><div></div></div>
       <div class="note hidden" id="scanNote"></div>
-      <div class="preview" id="preview"><img id="previewImg" alt="Business card"></div>
+      <div class="thumbs hidden" id="thumbs"></div>
       <details class="hidden" id="rawWrap" style="margin-top:10px"><summary style="cursor:pointer;font-size:14px;color:var(--red);font-weight:600">Text we read from the card</summary>
         <textarea id="rawText" readonly style="min-height:120px;margin-top:8px;font-size:14px"></textarea></details>
 
@@ -69,7 +68,11 @@
         <label for="company">Company / organisation</label><input type="text" id="company" name="company">
         <div class="row">
           <div><label for="email">Email</label><input type="email" id="email" name="email" inputmode="email"></div>
-          <div><label for="phone">Phone</label><input type="tel" id="phone" name="phone" inputmode="tel"></div>
+          <div><label for="phone">Mobile / main phone</label><input type="tel" id="phone" name="phone" inputmode="tel"></div>
+        </div>
+        <div class="row">
+          <div><label for="other_phone">Other phone</label><input type="tel" id="other_phone" name="other_phone" inputmode="tel"></div>
+          <div><label for="address">Address</label><input type="text" id="address" name="address"></div>
         </div>
         <div class="row">
           <div><label for="website">Website</label><input type="text" id="website" name="website" inputmode="url"></div>
@@ -108,7 +111,9 @@
   Details are shared only with the Canada Startup Association team.
 </footer>
 
-<script src="/ocr/js/tesseract.min.js"></script>
-<script src="/app.js"></script>
+<script src="/ocr/js/tesseract.min.js" defer></script>
+<script src="/ocr/qr/jsQR.js" defer></script>
+<script src="/scanner.js" defer></script>
+<script src="/app.js" defer></script>
 </body>
 </html>

@@ -76,3 +76,11 @@ footer a{color:var(--red)}
 .entry .outcome{margin:8px 0 0;white-space:pre-wrap;font-size:14px}
 .entry .links a{color:var(--red);text-decoration:none;font-size:14px;margin-right:12px;word-break:break-all}
 .del{background:none;border:0;color:var(--muted);cursor:pointer;font-size:13px;text-decoration:underline}
+
+.thumbs{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.thumbs figure{margin:0;position:relative}
+.thumbs img{width:100%;aspect-ratio:1.65;object-fit:cover;border-radius:10px;border:1px solid var(--line);display:block}
+.thumbs figcaption{font-size:12px;color:var(--muted);margin-top:4px}
+.thumbs .add{display:flex;align-items:center;justify-content:center;aspect-ratio:1.65;border:2px dashed var(--line);border-radius:10px;color:var(--red);font-weight:600;font-size:14px;cursor:pointer;background:#fff}
+.badge-src{display:inline-block;font-size:12px;font-weight:600;border-radius:99px;padding:3px 10px;margin:8px 6px 0 0;background:#e8f5ec;color:#1e7d3a}
+.field-flag{border-color:#f6c343!important;background:#fffbea!important}

@@ -51,37 +51,94 @@
   function openFields() { show('fields'); show('outcomeCard'); }
   $('manualBtn').onclick = () => { source = 'manual'; openFields(); $('contact_name').focus(); };
 
-  $('cardFile').addEventListener('change', async e => {
-    const file = e.target.files[0];
-    if (!file) return;
-    source = 'scan';
-    const url = URL.createObjectURL(file);
-    $('previewImg').src = url; $('preview').style.display = 'block';
-    openFields();
-    const prog = $('prog'), bar = prog.firstElementChild;
-    prog.style.display = 'block'; bar.style.width = '5%';
-    show('scanNote'); $('scanNote').textContent = 'Reading the card… this takes a few seconds.';
-    try {
-      const base = await loadImage(file);
-      const best = await ocrBest(base, pct => bar.style.width = pct + '%');
-      cardText = best.text;
-      $('rawText').value = cardText; show('rawWrap', !!cardText.trim());
-      const p = parseCard(cardText);
-      let filled = 0;
-      for (const k of ['contact_name','job_title','company','email','phone','website','linkedin']) {
-        if (p[k] && !$(k).value) { $(k).value = p[k]; filled++; }
+  // ---- Card scanning: live camera (front + back) → QR / AI / on-phone OCR ----
+  const FIELDS = ['contact_name','job_title','company','email','phone','other_phone','website','linkedin','address'];
+  const cardImgs = { front: '', back: '' };
+  let aiEnabled = false;
+  fetch('/api/config').then(r => r.json()).then(j => { aiEnabled = !!j.ai; }).catch(() => {});
+
+  function toJpeg(canvas, max = 1400, q = 0.75) {
+    const s = Math.min(1, max / Math.max(canvas.width, canvas.height));
+    const c = document.createElement('canvas'); c.width = Math.round(canvas.width * s); c.height = Math.round(canvas.height * s);
+    c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', q);
+  }
+  function renderThumbs() {
+    const t = $('thumbs');
+    if (!cardImgs.front && !cardImgs.back) { t.innerHTML = ''; show('thumbs', false); return; }
+    t.innerHTML =
+      `<figure><img src="${cardImgs.front}" alt="Front of card"><figcaption>Front</figcaption></figure>` +
+      (cardImgs.back ? `<figure><img src="${cardImgs.back}" alt="Back of card"><figcaption>Back</figcaption></figure>`
+                     : `<div class="add" id="rescan">↻ Rescan card</div>`);
+    show('thumbs');
+    const rs = $('rescan'); if (rs) rs.onclick = openScanner;
+  }
+  function note(text) { show('scanNote', !!text); $('scanNote').innerHTML = text || ''; }
+  function setProg(pct) { const p = $('prog'); p.style.display = pct == null ? 'none' : 'block'; p.firstElementChild.style.width = (pct || 0) + '%'; }
+
+  FIELDS.forEach(k => $(k).addEventListener('input', () => $(k).classList.remove('field-flag')));
+  function openScanner() { window.CardScanner.open({ onDone: handleScan }); }
+  $('scanBtn').onclick = openScanner;
+
+  async function handleScan({ images, qr, qrRaw }) {
+    if ((!images || !images.length) && !qr) return;
+    source = 'scan'; openFields();
+    FIELDS.forEach(k => { $(k).value = ''; $(k).classList.remove('field-flag'); });
+    cardImgs.front = images[0] ? toJpeg(images[0]) : '';
+    cardImgs.back = images[1] ? toJpeg(images[1]) : '';
+    renderThumbs();
+    $('scanBtn').disabled = true;
+    if (!qr && window.jsQR) {            // photos from the gallery: look for a contact QR code too
+      for (const c of images) {
+        try {
+          const id = c.getContext('2d').getImageData(0, 0, c.width, c.height);
+          const r = jsQR(id.data, c.width, c.height, { inversionAttempts: 'attemptBoth' });
+          const parsed = r && window.CardScanner.parseQR(r.data);
+          if (parsed) { qr = parsed; qrRaw = r.data; break; }
+        } catch {}
       }
-      $('scanNote').textContent = filled
-        ? 'Done. Please check the details and correct anything the scan got wrong. You can copy from "Text we read" below.'
-        : 'We could not read this card clearly. Please type the details in, or retake the photo flat, close up and in good light.';
-    } catch (err) {
-      console.error(err);
-      $('scanNote').textContent = 'Scanning is unavailable right now. Please type the details in.';
-    } finally {
-      bar.style.width = '100%'; setTimeout(() => prog.style.display = 'none', 600);
-      e.target.value = '';
     }
-  });
+    let result = {}, raw = '', via = [];
+    try {
+      if (aiEnabled && images.length) {
+        note('Reading the card…'); setProg(15);
+        let pct = 15; const tick = setInterval(() => setProg(pct = Math.min(90, pct + 6)), 400);
+        try {
+          const r = await api('/api/extract', { images: [cardImgs.front, cardImgs.back].filter(Boolean) });
+          raw = r.raw_text || ''; delete r.raw_text; result = r; via.push('AI');
+        } catch (e) { console.warn('AI reading unavailable, using on-phone reader', e); }
+        finally { clearInterval(tick); }
+      }
+      if (!via.length && images.length) {
+        note('Reading the card on your phone… this takes a few seconds.');
+        const texts = [];
+        for (let i = 0; i < images.length; i++) {
+          const best = await ocrBest(images[i], pct => setProg(Math.round((i + pct / 100) / images.length * 100)));
+          texts.push(best.text || '');
+        }
+        raw = texts.map((t, i) => (images.length > 1 ? (i ? '--- Back ---\n' : '--- Front ---\n') : '') + t.trim()).join('\n\n');
+        result = parseCard(texts.join('\n'));
+        via.push('text reader');
+      }
+      if (qr) {
+        for (const [k, v] of Object.entries(qr)) if (v) result[k] = v;   // QR data is exact, so it wins
+        raw += (raw ? '\n\n' : '') + 'QR code:\n' + qrRaw;
+        via.unshift('QR code');
+      }
+    } finally { setProg(null); $('scanBtn').disabled = false; }
+
+    let filled = 0;
+    for (const k of FIELDS) if (result[k]) { $(k).value = result[k]; filled++; }
+    cardText = raw;
+    $('rawText').value = raw; show('rawWrap', !!raw.trim());
+    const missing = [];
+    if (!$('contact_name').value) { missing.push('name'); $('contact_name').classList.add('field-flag'); }
+    if (!$('email').value && !$('phone').value) { missing.push('email or phone'); $('email').classList.add('field-flag'); $('phone').classList.add('field-flag'); }
+    const badge = `<span class="badge-src">✓ Read by ${via.join(' + ')}</span>`;
+    note(filled
+      ? `${badge}<br>Please check every field against the card before saving.` + (missing.length ? ` <b>Missing: ${missing.join(', ')}</b> – please add it.` : '')
+      : 'We could not read this card. Please type the details in, or tap “Rescan card” and try again in better light.');
+  }
 
   function loadImage(file) {
     return new Promise((res, rej) => {
@@ -239,6 +296,11 @@
     }
     if (name) out.contact_name = name.split(' ').map(w => /^(al|el|bin|van|de|da)$/i.test(w) ? cap(w) : (w === w.toUpperCase() || w === w.toLowerCase() ? cap(w) : w)).join(' ');
     if (!out.company && out.email && !FREE.test(out.email)) out.company = cap(out.email.split('@')[1].split('.')[0]);
+    const addr = lines.filter(l => /p\.?o\.?\s?box|street|st\.|road|rd\.|tower|floor|level|suite|building|bldg|office\s?\d|dubai|abu dhabi|sharjah|riyadh|uae|united arab|toronto|vancouver|montreal|ontario|canada/i.test(l)
+      && !/@|www\.|https?:|kedin/i.test(l) && !(l.replace(/\D/g, '').length >= 8 && !/box/i.test(l)));
+    if (addr.length) out.address = addr.slice(0, 3).join(', ');
+    const other = noMail.map(l => l.match(phoneRe)).filter(m => m && m[1].replace(/\D/g, '').length >= 8).map(m => m[1].replace(/[^\d+]/g, '')).find(x => x !== out.phone);
+    if (other) out.other_phone = other;
     return out;
   }
   window.__parseCard = parseCard;
@@ -256,7 +318,8 @@
       email: v('email'), phone: v('phone'), website: v('website'), linkedin: v('linkedin'),
       contact_type: checked('contact_type')[0] || '', meeting_outcome: v('outcome'),
       support_needed: checked('support'), priority: checked('priority')[0] || '',
-      consent: $('consent').checked, source, website_confirm: $('website_confirm').value, card_text: source === 'scan' ? cardText : '',
+      consent: $('consent').checked, source, website_confirm: $('website_confirm').value,
+      other_phone: v('other_phone'), address: v('address'), card_front: cardImgs.front, card_back: cardImgs.back, card_text: source === 'scan' ? cardText : '',
     };
     if (!body.contact_name) return msg('formMsg', "Please add the contact's name."), $('contact_name').focus();
     if (!body.email && !body.phone) return msg('formMsg', 'Please add an email or a phone number.'), $('email').focus();
@@ -274,7 +337,7 @@
 
   function resetForm() {
     $('form').reset(); cardText = ''; source = 'manual';
-    $('preview').style.display = 'none'; show('scanNote', false); show('rawWrap', false);
+    cardImgs.front = cardImgs.back = ''; renderThumbs(); FIELDS.forEach(k => $(k).classList.remove('field-flag')); show('scanNote', false); show('rawWrap', false);
     show('fields', false); show('outcomeCard', false);
   }
   $('againBtn').onclick = () => { show('done', false); show('form'); };
