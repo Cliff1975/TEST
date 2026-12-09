@@ -143,6 +143,8 @@
       }
     } finally { setProg(null); $('scanBtn').disabled = false; }
 
+    // don't fill an implausible name from the text reader (better empty than wrong)
+    if (result.contact_name && !(qr && qr.contact_name) && !via.includes('AI') && !nameOk(result.contact_name)) delete result.contact_name;
     let filled = 0;
     for (const k of FIELDS) if (result[k]) { $(k).value = result[k]; filled++; }
     window.__diag('read', { via, filled, rawLen: (raw || '').length, imgs: images.map(c => c.width + 'x' + c.height), qr: !!qr });
