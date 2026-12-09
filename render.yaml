@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: csa-gitex-contacts
+    runtime: node
+    plan: starter
+    region: frankfurt
+    branch: csa-gitex-contacts
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: csa-gitex-contacts-db
+          property: connectionString
+      - key: EVENT_CODE
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+
+databases:
+  - name: csa-gitex-contacts-db
+    databaseName: csa_gitex_contacts_db
+    user: csa_gitex_contacts_db_user
+    plan: basic-256mb
+    region: frankfurt
+    postgresMajorVersion: "17"
+    diskSizeGB: 1
