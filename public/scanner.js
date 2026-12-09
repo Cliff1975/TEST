@@ -2,8 +2,8 @@
    front + back, QR/vCard detection, torch, and photo/gallery fallback. */
 (() => {
   const CARD_RATIO = 1.65;           // width / height of the guide frame
-  const OUT_MAX = 1600;              // longest side of captured image
-  const STEADY_FRAMES = 5;           // consecutive good frames before auto-capture (~0.6s)
+  const OUT_MAX = 2600;              // longest side of captured image
+  const STEADY_FRAMES = 4;           // good frames (with tolerance) before auto-capture
 
   const css = `
   .scn{position:fixed;inset:0;z-index:9999;background:#000;color:#fff;display:flex;flex-direction:column;font-family:inherit}
@@ -155,7 +155,7 @@
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } },
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } },
       });
     } catch (err) {
       showFallback(err && err.name === 'NotAllowedError'
@@ -205,7 +205,8 @@
     const AW = 320, AH = Math.round(AW / CARD_RATIO);
     const ac = document.createElement('canvas'); ac.width = AW; ac.height = AH;
     const actx = ac.getContext('2d', { willReadFrequently: true });
-    let prev = null, good = 0, peak = 0, frame = 0, busy = false, qrBusy = false, frontSig = null, lastG = null;
+    let prev = null, prevCoarse = null, good = 0, peak = 0, frame = 0, busy = false, qrBusy = false, frontSig = null, lastG = null, mSmooth = 0;
+    const imageCapture = ('ImageCapture' in window && track) ? (() => { try { return new ImageCapture(track); } catch { return null; } })() : null;
     const bd = ('BarcodeDetector' in window) ? (() => { try { return new BarcodeDetector({ formats: ['qr_code'] }); } catch { return null; } })() : null;
     const qc = document.createElement('canvas'); const qctx = qc.getContext('2d', { willReadFrequently: true });
 
@@ -223,8 +224,13 @@
         ls += lap; ls2 += lap * lap; cnt++;
       }
       const sharp = ls2 / cnt - (ls / cnt) ** 2;
+      // coarse 32×19 thumbnail: small hand tremor barely changes it, real movement does
+      const BW = 32, BH = Math.round(AH / 10), bx = AW / BW, by = AH / BH, coarse = new Float32Array(BW * BH);
+      for (let y = 0; y < AH; y++) { const cy = Math.min(BH - 1, (y / by) | 0); for (let x = 0; x < AW; x++) coarse[cy * BW + Math.min(BW - 1, (x / bx) | 0)] += g[y * AW + x]; }
+      const area = bx * by; for (let i = 0; i < coarse.length; i++) coarse[i] /= area;
       let motion = 0;
-      if (prev) { let m = 0; for (let j = 0; j < n; j += 4) m += Math.abs(g[j] - prev[j]); motion = m / (n / 4); }
+      if (prevCoarse) { let m = 0; for (let i = 0; i < coarse.length; i++) m += Math.abs(coarse[i] - prevCoarse[i]); motion = m / coarse.length; }
+      prevCoarse = coarse;
       prev = g; lastG = g;
       // how different is this frame from the captured front? (stops the back step re-capturing the front)
       let change = 999;
@@ -247,22 +253,85 @@
       } catch {} finally { qrBusy = false; }
     }
 
-    function capture() {
-      const r = guideInVideo(0.05);
-      const s = Math.min(1, OUT_MAX / Math.max(r.w, r.h));
+    // sharpness of a canvas region (for picking the best frame of a burst)
+    const sc = document.createElement('canvas'); const sctx = sc.getContext('2d', { willReadFrequently: true });
+    function sharpnessOf(src, sx, sy, sw, sh) {
+      const w = 480, h = Math.round(w * sh / sw); sc.width = w; sc.height = h;
+      sctx.drawImage(src, sx, sy, sw, sh, 0, 0, w, h);
+      const d = sctx.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+      for (let i = 0, j = 0; i < d.length; i += 4, j++) g[j] = d[i] * .299 + d[i + 1] * .587 + d[i + 2] * .114;
+      let s1 = 0, s2 = 0, n = 0;
+      for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const k = y * w + x, l = 4 * g[k] - g[k - 1] - g[k + 1] - g[k - w] - g[k + w]; s1 += l; s2 += l * l; n++; }
+      return { score: s2 / n - (s1 / n) ** 2, g, w, h };
+    }
+    function cropTo(src, r) {
+      const s = Math.min(OUT_MAX / Math.max(r.w, r.h), 2);
       const c = document.createElement('canvas'); c.width = Math.round(r.w * s); c.height = Math.round(r.h * s);
-      c.getContext('2d').drawImage(video, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
+      const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
       return c;
+    }
+    // Burst of video frames → keep the sharpest (software stabiliser)
+    async function burstBest(n = 9, gap = 60) {
+      const r = guideInVideo(0.05);
+      let best = null;
+      for (let i = 0; i < n; i++) {
+        const fc = document.createElement('canvas'); fc.width = video.videoWidth; fc.height = video.videoHeight;
+        fc.getContext('2d').drawImage(video, 0, 0);
+        const sh = sharpnessOf(fc, r.x, r.y, r.w, r.h);
+        if (!best || sh.score > best.score) best = { score: sh.score, frame: fc, sig: sh };
+        if (i === n - 1 && best.score < peak * 0.6 && n < 20) n += 5;   // no sharp frame yet: keep trying briefly
+        if (i < n - 1) await sleep(gap);
+      }
+      return { canvas: cropTo(best.frame, r), score: best.score, sig: best.sig };
+    }
+    // Full-resolution still from the camera sensor where supported (mostly Android Chrome)
+    async function highResStill(ref) {
+      if (!imageCapture) return null;
+      try {
+        const blob = await Promise.race([imageCapture.takePhoto({ fillLightMode: 'off' }).catch(() => null), sleep(3500).then(() => null)]);
+        if (!blob) return null;
+        const bmp = await createImageBitmap(blob);
+        const W = video.videoWidth, H = video.videoHeight, rv = W / H, rp = bmp.width / bmp.height;
+        if (bmp.width <= W * 1.15) return null;                    // not actually higher resolution
+        if (Math.abs(rp - 1 / rv) < Math.abs(rp - rv)) return null; // rotated relative to preview: skip
+        // the preview is usually a centred crop of the sensor image
+        let cw = bmp.width, ch = bmp.height;
+        if (rp > rv) cw = ch * rv; else ch = cw / rv;
+        const ox = (bmp.width - cw) / 2, oy = (bmp.height - ch) / 2, k = cw / W;
+        const r = guideInVideo(0.05);
+        const pr = { x: ox + r.x * k, y: oy + r.y * k, w: r.w * k, h: r.h * k };
+        // verify the still matches what the preview showed (guards against wrong mapping)
+        const a = sharpnessOf(bmp, pr.x, pr.y, pr.w, pr.h);
+        const A = a.g, B = ref.g;
+        if (!B || a.w !== ref.w || a.h !== ref.h) return null;
+        let ma = 0, mb = 0; for (let i = 0; i < A.length; i++) { ma += A[i]; mb += B[i]; } ma /= A.length; mb /= B.length;
+        let num = 0, da = 0, db = 0; for (let i = 0; i < A.length; i += 3) { const x = A[i] - ma, y = B[i] - mb; num += x * y; da += x * x; db += y * y; }
+        const corr = num / Math.sqrt(da * db + 1e-9);
+        if (corr < 0.6) return null;
+        return cropTo(bmp, pr);
+      } catch { return null; }
     }
 
     async function doCapture() {
       if (busy) return; busy = true;
       const f = q('.flash'); f.style.opacity = .9; setTimeout(() => f.style.opacity = 0, 120);
       if (navigator.vibrate) navigator.vibrate(60);
+      status.textContent = 'Capturing…';
       scanQR();
-      const c = capture();
+      const burst = await burstBest();
+      const still = await highResStill(burst.sig);
+      const c = still || burst.canvas;
       shots[side] = c;
       if (side === 0 && lastG) frontSig = lastG.slice();
+      if (!qrResult) {                                   // also look for a QR code in the sharp captured image
+        try {
+          let text = '';
+          if (bd) { const res = await bd.detect(c).catch(() => []); if (res[0]) text = res[0].rawValue; }
+          if (!text && window.jsQR) { const id = c.getContext('2d').getImageData(0, 0, c.width, c.height); const res = jsQR(id.data, c.width, c.height, { inversionAttempts: 'attemptBoth' }); if (res) text = res.data; }
+          const parsed = parseQR(text);
+          if (parsed) { qrResult = parsed; qrRaw = text; q('.qr').style.display = 'block'; }
+        } catch {}
+      }
       q('.rImg').src = c.toDataURL('image/jpeg', .85);
       q('.rTitle').textContent = side === 0 ? 'Front captured' : 'Back captured';
       q('.rNext').style.display = side === 0 ? '' : 'none';
@@ -271,7 +340,7 @@
       q('.review').style.display = 'flex';
     }
     q('.shutter').onclick = doCapture;
-    q('.rRetake').onclick = () => { q('.review').style.display = 'none'; shots.length = side; good = 0; peak *= .7; busy = false; };
+    q('.rRetake').onclick = () => { q('.review').style.display = 'none'; shots.length = side; good = 0; peak *= .7; mSmooth = 0; busy = false; settleUntil = performance.now() + 700; };
     q('.rNext').onclick = () => {
       side = 1; q('.review').style.display = 'none';
       q('.sideName').textContent = 'Back of card'; q('.sideSub').textContent = 'Step 2 of 2 · turn the card over';
@@ -289,18 +358,20 @@
       if (frame % 3 === 0) scanQR();
       const a = analyse();
       peak = Math.max(peak * 0.985, a.sharp);
-      const hasCard = a.std > 18;
-      const steady = a.motion < 5.5;
-      const sharpEnough = a.sharp > 60 && a.sharp >= peak * 0.7;
+      mSmooth = mSmooth * 0.6 + a.motion * 0.4;            // smooth out hand tremor
+      const hasCard = a.std > 16;
+      const steady = mSmooth < 9;
+      const focused = a.sharp > 35 && peak > 120;           // camera has found focus at least once
       const flipped = side === 0 || a.change > 14;
-      const ok = hasCard && steady && sharpEnough && flipped && performance.now() > settleUntil;
-      good = ok ? good + 1 : Math.max(0, good - 2);
+      const ok = hasCard && steady && focused && flipped && performance.now() > settleUntil;
+      if (window.__scnDebug) window.__scnDebug.push({ sharp: Math.round(a.sharp), peak: Math.round(peak), motion: +a.motion.toFixed(1), ms: +mSmooth.toFixed(1), std: Math.round(a.std), ok, good });
+      good = ok ? good + 1 : Math.max(0, good - (mSmooth > 14 || !hasCard ? 2 : 0.5));   // brief wobbles don't reset progress
       meter.style.width = Math.min(100, (good / STEADY_FRAMES) * 100) + '%';
-      guide.classList.toggle('good', ok);
+      guide.classList.toggle('good', ok || good >= 1.5);
       status.textContent = !flipped ? 'Turn the card over to scan the back'
         : !hasCard ? 'Place the card inside the frame'
-        : !steady ? 'Hold still…'
-        : !sharpEnough ? 'Focusing… move a little closer or add light'
+        : !steady ? 'Hold steady…'
+        : !focused ? 'Focusing… move a little closer or add light'
         : 'Great – hold it there';
       if (good >= STEADY_FRAMES) { good = 0; await doCapture(); }
     }

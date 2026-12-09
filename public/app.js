@@ -71,6 +71,12 @@
       (cardImgs.back ? `<figure><img src="${cardImgs.back}" alt="Back of card"><figcaption>Back</figcaption></figure>`
                      : `<div class="add" id="rescan">↻ Rescan card</div>`);
     show('thumbs');
+    t.querySelectorAll('img').forEach(im => im.onclick = () => {
+      const z = document.createElement('div');
+      z.style.cssText = 'position:fixed;inset:0;z-index:9998;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;padding:10px;cursor:zoom-out';
+      z.innerHTML = `<img src="${im.src}" style="max-width:100%;max-height:100%;border-radius:8px">`;
+      z.onclick = () => z.remove(); document.body.appendChild(z);
+    });
     const rs = $('rescan'); if (rs) rs.onclick = openScanner;
   }
   function note(text) { show('scanNote', !!text); $('scanNote').innerHTML = text || ''; }
@@ -111,14 +117,8 @@
       }
       if (!via.length && images.length) {
         note('Reading the card on your phone… this takes a few seconds.');
-        const texts = [];
-        for (let i = 0; i < images.length; i++) {
-          const best = await ocrBest(images[i], pct => setProg(Math.round((i + pct / 100) / images.length * 100)));
-          texts.push(best.text || '');
-        }
-        raw = texts.map((t, i) => (images.length > 1 ? (i ? '--- Back ---\n' : '--- Front ---\n') : '') + t.trim()).join('\n\n');
-        result = parseCard(texts.join('\n'));
-        via.push('text reader');
+        const r = await readCardLocal(images, setProg);
+        result = r.result; raw = r.raw; via.push('text reader');
       }
       if (qr) {
         for (const [k, v] of Object.entries(qr)) if (v) result[k] = v;   // QR data is exact, so it wins
@@ -131,12 +131,26 @@
     for (const k of FIELDS) if (result[k]) { $(k).value = result[k]; filled++; }
     cardText = raw;
     $('rawText').value = raw; show('rawWrap', !!raw.trim());
+    // flag values that look doubtful so they get checked against the card
+    const doubt = [];
+    const flag = (id, why) => { $(id).classList.add('field-flag'); doubt.push(why); };
+    const em = $('email').value.trim(), ph = $('phone').value.trim(), op = $('other_phone').value.trim(), web = $('website').value.trim().toLowerCase();
+    if (em && !emailOk(em)) flag('email', 'email');
+    if (ph && !phoneOk(ph)) flag('phone', 'phone');
+    if (op && !phoneOk(op)) flag('other_phone', 'other phone');
+    if (em && web) {
+      const ed = em.split('@')[1] || '', wd = web.replace(/^(https?:\/\/)?(www\.)?/, '').split('/')[0];
+      if (!FREE.test(ed) && ed !== wd) { flag('email', 'email'); flag('website', 'website'); }
+    }
+    if ($('contact_name').value && !nameOk($('contact_name').value)) flag('contact_name', 'name');
     const missing = [];
     if (!$('contact_name').value) { missing.push('name'); $('contact_name').classList.add('field-flag'); }
     if (!$('email').value && !$('phone').value) { missing.push('email or phone'); $('email').classList.add('field-flag'); $('phone').classList.add('field-flag'); }
     const badge = `<span class="badge-src">✓ Read by ${via.join(' + ')}</span>`;
     note(filled
-      ? `${badge}<br>Please check every field against the card before saving.` + (missing.length ? ` <b>Missing: ${missing.join(', ')}</b> – please add it.` : '')
+      ? `${badge}<br>Please check every field against the card before saving (tap a card photo to enlarge it).`
+        + ([...new Set(doubt)].length ? `<br><b>Please double-check: ${[...new Set(doubt)].join(', ')}</b> (highlighted).` : '')
+        + (missing.length ? `<br><b>Missing: ${missing.join(', ')}</b> – please add it.` : '')
       : 'We could not read this card. Please type the details in, or tap “Rescan card” and try again in better light.');
   }
 
@@ -150,8 +164,8 @@
 
   // Prepare a clean black-on-white image: resize, greyscale, invert dark cards, Otsu threshold, optional rotation
   function prepare(img, rotate, mode = window.__ocrMode || 'gray') {
-    const target = 2000;
-    const s = target / Math.max(img.width, img.height);
+    const target = window.__ocrTarget || 2400;
+    const s = Math.min(3, target / Math.max(img.width, img.height));
     const w = Math.round(img.width * s), h = Math.round(img.height * s);
     const c = document.createElement('canvas');
     const swap = rotate % 180 !== 0;
@@ -185,6 +199,10 @@
     for (let y = 0, j = 0; y < H; y++) for (let x = 0; x < W; x++, j++) {
       let v;
       if (mode === 'gray') v = g[j];
+      else if (mode === 'sharp') {
+        if (x > 0 && y > 0 && x < W - 1 && y < H - 1) v = Math.max(0, Math.min(255, 5 * g[j] - g[j - 1] - g[j + 1] - g[j - W] - g[j + W]) * 0.5 + g[j] * 0.5);
+        else v = g[j];
+      }
       else if (mode === 'otsu') v = g[j] > thr ? 255 : 0;
       else {
         const x1 = Math.max(0, x - R), x2 = Math.min(W, x + R + 1), y1 = Math.max(0, y - R), y2 = Math.min(H, y + R + 1);
@@ -204,7 +222,7 @@
   async function getWorker() {
     if (!worker) {
       worker = await Tesseract.createWorker('eng', 1, { workerPath: '/ocr/js/worker.min.js', corePath: '/ocr/core', langPath: '/ocr/lang', logger: m => { if (m.status === 'recognizing text' && worker && worker._onProg) worker._onProg(m.progress); } });
-      await worker.setParameters({ tessedit_pageseg_mode: window.__psm || '3', preserve_interword_spaces: '1' });
+      await worker.setParameters({ preserve_interword_spaces: '1' });
     }
     return worker;
   }
@@ -212,20 +230,82 @@
     const t = r.data.text || '';
     return (r.data.confidence || 0) + (/@\S+\.\w{2,}/.test(t) ? 25 : 0) + (/\d[\d\s()+-]{7,}\d/.test(t) ? 15 : 0);
   };
-  async function ocrBest(img, onPct) {
+  async function ocrBest(img, onPct, mode = 'gray', psm = '3') {
     const w = await getWorker();
+    await w.setParameters({ tessedit_pageseg_mode: psm });
     let best = null;
     const tries = [0, 90, 270, 180];
     for (let i = 0; i < tries.length; i++) {
       w._onProg = p => onPct(Math.round(((i + p) / tries.length) * 100));
-      const r = await w.recognize(prepare(img, tries[i]));
+      const r = await w.recognize(prepare(img, tries[i], mode));
       const sc = score(r);
-      if (!best || sc > best.sc) best = { text: r.data.text, sc };
+      if (!best || sc > best.sc) best = { text: r.data.text, sc, rot: tries[i] };
       if (sc >= 85) break; // good enough, skip other rotations
       if (i === 0 && img.width >= img.height && sc >= 60) break; // landscape photo read fine
     }
     return best;
   }
+
+  // On-phone reading of 1–2 card images → fields
+  // Field checks used to choose between readings and to flag doubtful values
+  const digits = v => (v || '').replace(/\D/g, '');
+  function phoneOk(p) {
+    const d = digits(p);
+    if (!d) return false;
+    if (d.startsWith('971')) return /^971(5\d{8}|[2-9]\d{7}|800\d{2,7})$/.test(d);
+    if (/^\+?1/.test(p) && d.length === 11) return true;
+    return d.length >= 9 && d.length <= 15;
+  }
+  const nameOk = n => (n || '').split(' ').every(w => w.length > 2 || /^(al|el|bin|bn|da|de|di|du|la|le|van|von|o'|d')$/i.test(w) || /^[A-Z]\.?$/.test(w)) && !/[a-z][A-Z]/.test(n);
+  const emailOk = e => /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(e || '');
+  const PASSES = [['gray', '3'], ['sharp', '6'], ['otsu', '4']];
+  function needsMore(r) {
+    return !r.contact_name || !nameOk(r.contact_name) || !r.company || !emailOk(r.email) || !phoneOk(r.phone) || !r.website;
+  }
+  // Combine several readings: for each field prefer a value that passes checks and that more readings agree on
+  function vote(results) {
+    const out = {};
+    const keys = ['contact_name','job_title','company','email','phone','other_phone','website','linkedin','address'];
+    for (const k of keys) {
+      const cand = {};
+      results.forEach((r, i) => {
+        const v = (r[k] || '').trim(); if (!v) return;
+        const key = k.includes('phone') ? digits(v) : v.toLowerCase();
+        cand[key] = cand[key] || { v, n: 0, first: i }; cand[key].n++;
+      });
+      const list = Object.values(cand);
+      if (!list.length) continue;
+      const valid = c => k === 'email' ? emailOk(c.v) : k.includes('phone') ? phoneOk(c.v) : k === 'contact_name' ? nameOk(c.v) : true;
+      list.sort((a, b) => (valid(b) - valid(a)) || (b.n - a.n) || (a.first - b.first));
+      out[k] = list[0].v;
+    }
+    return out;
+  }
+  async function readCardLocal(images, onPct = () => {}) {
+    const raws = [];
+    const perPass = [];
+    const total = images.length * PASSES.length;
+    let step = 0;
+    for (let pi = 0; pi < PASSES.length; pi++) {
+      const texts = [];
+      for (let i = 0; i < images.length; i++) {
+        const best = await ocrBest(images[i], pct => onPct(Math.round((step + pct / 100) / total * 100)), PASSES[pi][0], PASSES[pi][1]);
+        texts.push(best.text || ''); step++;
+      }
+      if (pi === 0) raws.push(...texts);
+      perPass.push(parseCard(texts.join('\n')));
+      const merged = vote(perPass);
+      if (!needsMore(merged) && pi >= 0 && (pi > 0 || !window.__forcePasses)) { onPct(100); break; }
+    }
+    const raw = raws.map((t, i) => (images.length > 1 ? (i ? '--- Back ---\n' : '--- Front ---\n') : '') + t.trim()).join('\n\n');
+    return { result: vote(perPass), raw, passes: perPass.length };
+  }
+  window.__checks = { phoneOk, emailOk };
+  window.__readLocal = async urls => {
+    const imgs = [];
+    for (const u of urls) imgs.push(await new Promise(r => { const i = new Image(); i.onload = () => r(i); i.src = u; }));
+    return readCardLocal(imgs);
+  };
 
   // ---- Business-card parser ----
   function lev(a, b) {
@@ -239,10 +319,17 @@
   const cap = w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
 
   function parseCard(text) {
-    let lines = text.split(/\n+/).map(l => l.replace(/[|•·]+/g, ' ').replace(/\s{2,}/g, ' ').trim()).filter(l => l.length > 1);
+    // split wide gaps (two-column cards) into separate lines; drop icon glyphs read as stray symbols
+    let lines = text.split(/\n+/).flatMap(l => l.split(/\s{3,}|\t/))
+      .map(l => l.replace(/[|•·©®™§¶«»“”"]+/g, ' ').replace(/^\s*(?:[^A-Za-z0-9+(\s]{1,2}|[A-Za-z@]\s(?=[+(\d]|[a-z0-9._-]+@|www|[a-z0-9-]+\.[a-z]{2,}))\s*/, '').replace(/\s{2,}/g, ' ').trim())
+      .filter(l => l.length > 1);
     // OCR often reads "first.last@" as "first last@"
-    lines = lines.map(l => l.replace(/(^|[\s:])([A-Za-z0-9_-]{2,}) ([A-Za-z0-9._-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/, (m, p, a, b) => p + a + '.' + b)
-                         .replace(/\s*@\s*/g, '@'));
+    lines = lines.map(l => l.replace(/\+\s?[\]lI|!]\s?(?=\(?\d)/g, '+1 ')
+                         .replace(/\bwww\s*[.:,;]\s*/gi, 'www.')
+                         .replace(/(@[a-z0-9-]+)[ ,]([a-z]{2,4})\b/i, '$1.$2')
+                         .replace(/(^|[\s:])([A-Za-z0-9_-]{2,}) ([A-Za-z0-9._-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/, (m, p, a, b) => p + a + '.' + b)
+                         .replace(/\s*@\s*/g, '@')
+                         .replace(/\b(www)[ ,]?([a-z0-9-]{2,})[ ,]([a-z]{2,4})\b/i, '$1.$2.$3'));
     const out = {};
     const all = lines.join(' \n ');
     const em = all.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
@@ -252,7 +339,7 @@
       const handle = li[0].replace(/\s/g, '').replace(/^.*?kedin\.?com\/?(in\/)?/i, '');
       if (handle) out.linkedin = 'linkedin.com/in/' + handle.replace(/^in\//i, '');
     }
-    const webRe = /(?:https?:\/\/)?(?:www\.)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:com|ca|ae|io|ai|co|org|net|tech|app|uk|in|sa|me|biz|info|global)(?:\.[a-z]{2})?(?:\/\S*)?/i;
+    const webRe = /(?:https?:\/\/|www\.)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[a-z]{2,12}(?:\/\S*)?|\b[a-z0-9-]{2,}(?:\.[a-z0-9-]+)*\.(?:com|ca|ae|io|ai|co|org|net|tech|app|uk|in|sa|me|biz|info|global|capital|vc|ventures|group|world|online|store|digital|health|energy|xyz|dev|so|us|eu|de|fr|sg|qa|om|kw|bh)(?:\.[a-z]{2})?\b(?:\/\S*)?/i;
     for (const l of lines) {
       if (/@|kedin/i.test(l)) continue;
       const m = l.match(webRe); if (m) { out.website = m[0].replace(/[.,;]$/, ''); break; }
@@ -275,14 +362,21 @@
       out.phone = ph;
     }
     const TITLE = /\b(ceo|cto|cfo|coo|cmo|cio|chief|founder|co-founder|director|manager|head|president|vice|vp|partner|lead|officer|engineer|consultant|advisor|adviser|analyst|associate|executive|specialist|principal|owner|chair|chairman|investor|sales|business development|representative|coordinator|secretary|attach[eé]|minister|ambassador|commissioner)\b/i;
-    const COMPANY = /\b(ltd|llc|l\.l\.c|fz|fze|fzco|fz-llc|inc|corp|corporation|group|holdings|capital|ventures|partners|bank|technologies|technology|tech|solutions|labs|systems|consulting|investments|fund|authority|government|university|company|co\.|mobility|international|global|enterprises|industries|studio|agency|association|council|chamber|ministry|department)\b/i;
+    const COMPANY = /\b(ltd|llc|l\.l\.c|fz|fze|fzco|fz-llc|inc|corp|corporation|group|holdings|capital|ventures|partners|bank|technologies|technology|tech|solutions|labs|systems|consulting|investments|fund|authority|government|university|company|co\.|mobility|international|global|enterprises|industries|studio|agency|association|council|chamber|ministry|department|network|angels|foundation|institute|academy|hub|media|health|energy|analytics|digital|logistics|robotics|ventures|trading|properties|realty|motors|airlines|airways|school|college|hospital|clinic|agency|partners)\b/i;
     const ADDR = /@|www\.|https?:|kedin|\d{4,}|tel\b|phone|mob|fax|p\.?o\.?\s?box|street|st\.|road|rd\.|tower|floor|level|suite|building|dubai|abu dhabi|sharjah|uae|united arab|canada|toronto|vancouver|montreal|ontario/i;
     const clean = lines.filter(l => !ADDR.test(l));
     const titleLine = clean.find(l => TITLE.test(l) && l.split(' ').length <= 8);
     if (titleLine) out.job_title = titleLine;
     const compLine = lines.find(l => COMPANY.test(l) && l !== titleLine && !/@|www\.|https?:|\d{4,}|level|floor|tower|street|road|box/i.test(l));
     if (compLine) out.company = compLine;
-    const isName = l => /^[A-Za-z][A-Za-z.'\-]+(\s[A-Za-z][A-Za-z.'\-]+){1,3}$/.test(l) && !TITLE.test(l) && !COMPANY.test(l) && l.length <= 40;
+    else {
+      // no obvious company word: take a short title-case line that is not the name or job title
+      const nm0 = clean.find(l => isName(l));
+      const guess = clean.find(l => l !== titleLine && l !== nm0 && l.split(' ').length <= 6 && /^[A-Z]/.test(l) && !/\d/.test(l));
+      if (guess) out.company = guess;
+    }
+    if (out.company) out.company = out.company.charAt(0).toUpperCase() + out.company.slice(1);
+    const isName = l => /^[A-Za-z][A-Za-z.'\-]+(\s[A-Za-z][A-Za-z.'\-]*){1,3}$/.test(l) && !TITLE.test(l) && !COMPANY.test(l) && l.length <= 40;
     let name = clean.find(l => isName(l) && l !== compLine);
     // prefer a name whose words appear in the email username
     if (out.email) {
@@ -296,6 +390,34 @@
     }
     if (name) out.contact_name = name.split(' ').map(w => /^(al|el|bin|van|de|da)$/i.test(w) ? cap(w) : (w === w.toUpperCase() || w === w.toLowerCase() ? cap(w) : w)).join(' ');
     if (!out.company && out.email && !FREE.test(out.email)) out.company = cap(out.email.split('@')[1].split('.')[0]);
+    // fix I/l and 0/O confusions in the company name using the email/website domain
+    const dom = (out.email && !FREE.test(out.email) ? out.email.split('@')[1] : (out.website || '').replace(/^(https?:\/\/)?(www\.)?/i, '')).split('.')[0].toLowerCase();
+    if (out.company && dom.length > 3) {
+      out.company = out.company.split(' ').map(w => {
+        const lw = w.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (lw.length !== dom.length || lw === dom) return w;
+        const conf = { l: 'i', i: 'l', '1': 'l', '0': 'o', o: '0', rn: 'm' };
+        let ok = true, res = '';
+        for (let i = 0, j = 0; i < w.length; i++) {
+          const ch = w[i]; if (!/[a-z0-9]/i.test(ch)) { res += ch; continue; }
+          const want = dom[j++];
+          if (ch.toLowerCase() === want) res += ch;
+          else if (conf[ch.toLowerCase()] === want) res += (ch === ch.toUpperCase() || (i > 0 && w[i - 1] === w[i - 1].toUpperCase() && /[A-Z]/.test(w[i - 1]))) ? want.toUpperCase() : want;
+          else { ok = false; break; }
+        }
+        return ok ? res : w;
+      }).join(' ');
+    }
+    // drop a stray icon letter glued to the start of the email (e.g. "qk.rashid@" → "k.rashid@")
+    if (out.email && out.contact_name) {
+      const [u, d] = out.email.split('@'), words = out.contact_name.toLowerCase().split(' ').filter(w => w.length > 1);
+      const fits = x => words.some(w => x.startsWith(w) || x.startsWith(w[0] + '.') || x.startsWith(w[0] + '_'));
+      if (!fits(u) && u.length > 3 && fits(u.slice(1))) out.email = u.slice(1) + '@' + d;
+    }
+    // restore O'Connor-style names that the email confirms
+    if (out.contact_name && out.email) {
+      out.contact_name = out.contact_name.replace(/\b([OD])\s([A-Z][a-z]+)/g, (m, a, b) => out.email.toLowerCase().includes((a + b).toLowerCase()) ? a + "'" + b : m);
+    }
     const addr = lines.filter(l => /p\.?o\.?\s?box|street|st\.|road|rd\.|tower|floor|level|suite|building|bldg|office\s?\d|dubai|abu dhabi|sharjah|riyadh|uae|united arab|toronto|vancouver|montreal|ontario|canada/i.test(l)
       && !/@|www\.|https?:|kedin/i.test(l) && !(l.replace(/\D/g, '').length >= 8 && !/box/i.test(l)));
     if (addr.length) out.address = addr.slice(0, 3).join(', ');
