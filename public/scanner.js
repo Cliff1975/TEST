@@ -151,13 +151,14 @@
     };
 
     // ----- start camera -----
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { showFallback(); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { window.__diag && window.__diag('no_getusermedia', {}); showFallback(); return; }
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } },
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } },
       });
     } catch (err) {
+      window.__diag && window.__diag('camera_error', { name: err && err.name, msg: err && String(err.message).slice(0, 120) });
       showFallback(err && err.name === 'NotAllowedError'
         ? 'Camera permission was blocked. Allow camera access in your browser settings, or take/upload photos instead.'
         : 'We could not start the live camera on this phone. You can take or upload photos of the card instead.');
@@ -165,6 +166,7 @@
     }
     if (finished) { stream.getTracks().forEach(t => t.stop()); return; }
     track = stream.getVideoTracks()[0];
+    window.__diag && window.__diag('camera', { settings: (() => { try { const st = track.getSettings(); return { w: st.width, h: st.height, fm: st.facingMode }; } catch { return null; } })(), imageCapture: 'ImageCapture' in window });
     video.srcObject = stream;
     await video.play().catch(() => {});
     try {
@@ -253,6 +255,16 @@
       } catch {} finally { qrBusy = false; }
     }
 
+    function isBlank(c) {
+      try {
+        const t = document.createElement('canvas'); t.width = 64; t.height = 40;
+        const x = t.getContext('2d'); x.drawImage(c, 0, 0, 64, 40);
+        const d = x.getImageData(0, 0, 64, 40).data; let s = 0, s2 = 0;
+        for (let i = 0; i < d.length; i += 4) { s += d[i]; s2 += d[i] * d[i]; }
+        const n = d.length / 4, sd = Math.sqrt(s2 / n - (s / n) ** 2);
+        return !(sd > 6);
+      } catch { return true; }
+    }
     // sharpness of a canvas region (for picking the best frame of a burst)
     const sc = document.createElement('canvas'); const sctx = sc.getContext('2d', { willReadFrequently: true });
     function sharpnessOf(src, sx, sy, sw, sh) {
@@ -270,19 +282,25 @@
       const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
       return c;
     }
-    // Burst of video frames → keep the sharpest (software stabiliser)
+    // Burst of video frames → keep the sharpest (software stabiliser).
+    // Only two card-sized canvases are kept in memory (phones blank canvases when memory runs out).
     async function burstBest(n = 9, gap = 60) {
       const r = guideInVideo(0.05);
-      let best = null;
+      const sc2 = Math.min(OUT_MAX / Math.max(r.w, r.h), 2);
+      const W = Math.round(r.w * sc2), H = Math.round(r.h * sc2);
+      let best = document.createElement('canvas'), cur = document.createElement('canvas');
+      best.width = cur.width = W; best.height = cur.height = H;
+      let bestScore = -1, bestSig = null;
       for (let i = 0; i < n; i++) {
-        const fc = document.createElement('canvas'); fc.width = video.videoWidth; fc.height = video.videoHeight;
-        fc.getContext('2d').drawImage(video, 0, 0);
-        const sh = sharpnessOf(fc, r.x, r.y, r.w, r.h);
-        if (!best || sh.score > best.score) best = { score: sh.score, frame: fc, sig: sh };
-        if (i === n - 1 && best.score < peak * 0.6 && n < 20) n += 5;   // no sharp frame yet: keep trying briefly
+        const x = cur.getContext('2d'); x.imageSmoothingQuality = 'high';
+        x.drawImage(video, r.x, r.y, r.w, r.h, 0, 0, W, H);
+        const sh = sharpnessOf(cur, 0, 0, W, H);
+        if (sh.score > bestScore) { bestScore = sh.score; bestSig = sh; const t = best; best = cur; cur = t; }
+        if (i === n - 1 && bestScore < peak * 0.6 && n < 20) n += 5;   // no sharp frame yet: keep trying briefly
         if (i < n - 1) await sleep(gap);
       }
-      return { canvas: cropTo(best.frame, r), score: best.score, sig: best.sig };
+      cur.width = cur.height = 0;   // free memory
+      return { canvas: best, score: bestScore, sig: bestSig };
     }
     // Full-resolution still from the camera sensor where supported (mostly Android Chrome)
     async function highResStill(ref) {
@@ -308,7 +326,8 @@
         let num = 0, da = 0, db = 0; for (let i = 0; i < A.length; i += 3) { const x = A[i] - ma, y = B[i] - mb; num += x * y; da += x * x; db += y * y; }
         const corr = num / Math.sqrt(da * db + 1e-9);
         if (corr < 0.6) return null;
-        return cropTo(bmp, pr);
+        const out = cropTo(bmp, pr); if (bmp.close) bmp.close();
+        return out;
       } catch { return null; }
     }
 
@@ -320,7 +339,14 @@
       scanQR();
       const burst = await burstBest();
       const still = await highResStill(burst.sig);
-      const c = still || burst.canvas;
+      let c = still || burst.canvas;
+      if (isBlank(c) && still) c = burst.canvas;
+      if (isBlank(c)) {
+        window.__diag && window.__diag('blank_capture', { still: !!still, w: c.width, h: c.height, vw: video.videoWidth, vh: video.videoHeight });
+        status.textContent = 'That capture came out blank – hold the card in the frame and try again';
+        busy = false; good = 0; settleUntil = performance.now() + 800; return;
+      }
+      window.__diag && window.__diag('capture', { side, still: !!still, w: c.width, h: c.height, vw: video.videoWidth, vh: video.videoHeight, sharp: Math.round(burst.score) });
       shots[side] = c;
       if (side === 0 && lastG) frontSig = lastG.slice();
       if (!qrResult) {                                   // also look for a QR code in the sharp captured image

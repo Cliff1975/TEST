@@ -136,6 +136,10 @@ app.post('/api/contacts', rateLimit(20, 60_000), async (req, res) => {
 // ---- AI business-card reading (Claude vision) ----
 const AI_KEY = process.env.ANTHROPIC_API_KEY || '';
 const AI_MODEL = process.env.AI_MODEL || 'claude-haiku-5-5';
+app.post('/api/diag', rateLimit(60, 60_000), express.text({ type: '*/*', limit: '4kb' }), (req, res) => {
+  try { const j = typeof req.body === 'string' ? JSON.parse(req.body) : req.body; console.log('DIAG', JSON.stringify(j).slice(0, 800)); } catch {}
+  res.status(204).end();
+});
 app.get('/api/config', (req, res) => res.json({ ai: !!AI_KEY }));
 
 const EXTRACT_PROMPT = `You are reading photos of one business card (front, and back if provided).

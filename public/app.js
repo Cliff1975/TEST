@@ -51,6 +51,14 @@
   function openFields() { show('fields'); show('outcomeCard'); }
   $('manualBtn').onclick = () => { source = 'manual'; openFields(); $('contact_name').focus(); };
 
+  // Anonymous diagnostics (no card content): helps fix scanning problems on real phones
+  const diagId = Math.random().toString(36).slice(2, 8);
+  window.__diag = (event, info) => {
+    try { navigator.sendBeacon('/api/diag', new Blob([JSON.stringify({ id: diagId, event, info, ua: navigator.userAgent.slice(0, 160) })], { type: 'application/json' })); } catch {}
+  };
+  window.addEventListener('error', e => window.__diag('js_error', { msg: String(e.message).slice(0, 200), src: (e.filename || '').split('/').pop(), line: e.lineno }));
+  window.addEventListener('unhandledrejection', e => window.__diag('promise_error', { msg: String(e.reason && (e.reason.message || e.reason)).slice(0, 200) }));
+
   // ---- Card scanning: live camera (front + back) → QR / AI / on-phone OCR ----
   const FIELDS = ['contact_name','job_title','company','email','phone','other_phone','website','linkedin','address'];
   const cardImgs = { front: '', back: '' };
@@ -86,7 +94,15 @@
   function openScanner() { window.CardScanner.open({ onDone: handleScan }); }
   $('scanBtn').onclick = openScanner;
 
-  async function handleScan({ images, qr, qrRaw }) {
+  async function handleScan(arg) {
+    try { await handleScanInner(arg); }
+    catch (e) {
+      window.__diag('scan_error', { msg: String(e && (e.message || e)).slice(0, 200) });
+      setProg(null); $('scanBtn').disabled = false;
+      note('Something went wrong reading the card. Please tap “Scan business card” again, or type the details in.');
+    }
+  }
+  async function handleScanInner({ images, qr, qrRaw }) {
     if ((!images || !images.length) && !qr) return;
     source = 'scan'; openFields();
     FIELDS.forEach(k => { $(k).value = ''; $(k).classList.remove('field-flag'); });
@@ -129,6 +145,7 @@
 
     let filled = 0;
     for (const k of FIELDS) if (result[k]) { $(k).value = result[k]; filled++; }
+    window.__diag('read', { via, filled, rawLen: (raw || '').length, imgs: images.map(c => c.width + 'x' + c.height), qr: !!qr });
     cardText = raw;
     $('rawText').value = raw; show('rawWrap', !!raw.trim());
     // flag values that look doubtful so they get checked against the card
