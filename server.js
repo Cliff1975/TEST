@@ -5,12 +5,11 @@ const path = require('path');
 const { Pool } = require('pg');
 
 const PORT = process.env.PORT || 3000;
-const EVENT_CODE = (process.env.EVENT_CODE || '').trim();
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const DATABASE_URL = process.env.DATABASE_URL;
 
 if (!DATABASE_URL) { console.error('DATABASE_URL is not set'); process.exit(1); }
-if (!EVENT_CODE || !ADMIN_PASSWORD) { console.error('EVENT_CODE and ADMIN_PASSWORD must be set'); process.exit(1); }
+if (!ADMIN_PASSWORD) { console.error('ADMIN_PASSWORD must be set'); process.exit(1); }
 
 const pool = new Pool({
   connectionString: DATABASE_URL,
@@ -52,6 +51,11 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+// Self-hosted OCR engine (no third-party CDN needed at the event)
+const long = { maxAge: '30d', immutable: true };
+app.use('/ocr/js', express.static(path.join(__dirname, 'node_modules/tesseract.js/dist'), long));
+app.use('/ocr/core', express.static(path.join(__dirname, 'node_modules/tesseract.js-core'), long));
+app.use('/ocr/lang', express.static(path.join(__dirname, 'node_modules/@tesseract.js-data/eng/4.0.0_best_int'), long));
 
 // ---- helpers ----
 const safeEq = (a, b) => {
@@ -72,11 +76,6 @@ function rateLimit(max, windowMs) {
   };
 }
 
-function requireEventCode(req, res, next) {
-  const code = (req.get('x-event-code') || '').trim().toUpperCase();
-  if (!safeEq(code, EVENT_CODE.toUpperCase())) return res.status(401).json({ error: 'Invalid access code' });
-  next();
-}
 function requireAdmin(req, res, next) {
   const pw = req.get('x-admin-password') || '';
   if (!safeEq(pw, ADMIN_PASSWORD)) return res.status(401).json({ error: 'Invalid admin password' });
@@ -86,10 +85,9 @@ function requireAdmin(req, res, next) {
 // ---- API ----
 app.get('/healthz', (req, res) => res.send('ok'));
 
-app.post('/api/check-code', rateLimit(20, 60_000), requireEventCode, (req, res) => res.json({ ok: true }));
-
-app.post('/api/contacts', rateLimit(40, 60_000), requireEventCode, async (req, res) => {
+app.post('/api/contacts', rateLimit(20, 60_000), async (req, res) => {
   const b = req.body || {};
+  if (b.website_confirm) return res.json({ ok: true }); // honeypot: bots fill hidden field
   const row = {
     startup_name: clip(b.startup_name, 120),
     submitted_by: clip(b.submitted_by, 120),

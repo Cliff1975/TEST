@@ -15,8 +15,6 @@ services:
         fromDatabase:
           name: csa-gitex-contacts-db
           property: connectionString
-      - key: EVENT_CODE
-        sync: false
       - key: ADMIN_PASSWORD
         sync: false
 
