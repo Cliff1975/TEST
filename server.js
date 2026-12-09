@@ -140,7 +140,55 @@ app.post('/api/diag', rateLimit(60, 60_000), express.text({ type: '*/*', limit: 
   try { const j = typeof req.body === 'string' ? JSON.parse(req.body) : req.body; console.log('DIAG', JSON.stringify(j).slice(0, 800)); } catch {}
   res.status(204).end();
 });
-app.get('/api/config', (req, res) => res.json({ ai: !!AI_KEY }));
+const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
+const GEMINI_MODELS = (process.env.GEMINI_MODEL || 'gemini-flash-latest,gemini-flash-lite-latest').split(',').map(x => x.trim()).filter(Boolean);
+app.get('/api/config', (req, res) => res.json({ ai: !!(AI_KEY || GEMINI_KEY) }));
+
+async function askGemini(imgs, prompt) {
+  const parts = [];
+  imgs.forEach((d, i) => {
+    parts.push({ text: i === 0 ? 'Front of the card:' : 'Back of the card:' });
+    parts.push({ inline_data: { mime_type: 'image/jpeg', data: d.split(',')[1] } });
+  });
+  parts.push({ text: prompt });
+  let lastErr = 'no model';
+  for (const model of GEMINI_MODELS) {           // try the next model if one is busy or unavailable
+    try {
+      const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 30000);
+      const base = process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com';
+      const r = await fetch(`${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST', signal: ctrl.signal,
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY },
+        body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { temperature: 0, responseMimeType: 'application/json' } }),
+      });
+      clearTimeout(timer);
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { lastErr = `${model} ${r.status} ${j?.error?.message || ''}`.slice(0, 200); console.error('Gemini error', lastErr); continue; }
+      const text = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+      if (text) return text;
+      lastErr = model + ' empty';
+    } catch (e) { lastErr = model + ' ' + e.message; console.error('Gemini exception', lastErr); }
+  }
+  throw new Error(lastErr);
+}
+async function askClaude(imgs, prompt) {
+  const content = [];
+  imgs.forEach((d, i) => {
+    content.push({ type: 'text', text: i === 0 ? 'Front of the card:' : 'Back of the card:' });
+    content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: d.split(',')[1] } });
+  });
+  content.push({ type: 'text', text: prompt });
+  const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 30000);
+  const r = await fetch((process.env.AI_BASE_URL || 'https://api.anthropic.com') + '/v1/messages', {
+    method: 'POST', signal: ctrl.signal,
+    headers: { 'content-type': 'application/json', 'x-api-key': AI_KEY, 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: AI_MODEL, max_tokens: 1200, temperature: 0, messages: [{ role: 'user', content }] }),
+  });
+  clearTimeout(timer);
+  const j = await r.json();
+  if (!r.ok) throw new Error('Claude ' + r.status + ' ' + (j?.error?.message || ''));
+  return (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+}
 
 const EXTRACT_PROMPT = `You are reading photos of one business card (front, and back if provided).
 Transcribe exactly what is printed. Do not guess or invent anything; leave a field as an empty string if it is not on the card.
@@ -155,35 +203,23 @@ Rules:
 - raw_text: every piece of text on the card, line by line, front then back.`;
 
 app.post('/api/extract', rateLimit(15, 60_000), async (req, res) => {
-  if (!AI_KEY) return res.status(503).json({ error: 'AI reading not configured' });
+  if (!AI_KEY && !GEMINI_KEY) return res.status(503).json({ error: 'AI reading not configured' });
   const imgs = (Array.isArray(req.body?.images) ? req.body.images : []).map(cleanImg).filter(Boolean).slice(0, 2);
   if (!imgs.length) return res.status(400).json({ error: 'No card image received' });
-  const content = [];
-  imgs.forEach((d, i) => {
-    content.push({ type: 'text', text: i === 0 ? 'Front of the card:' : 'Back of the card:' });
-    content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: d.split(',')[1] } });
-  });
-  content.push({ type: 'text', text: EXTRACT_PROMPT });
   try {
-    const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 30000);
-    const r = await fetch((process.env.AI_BASE_URL || 'https://api.anthropic.com') + '/v1/messages', {
-      method: 'POST', signal: ctrl.signal,
-      headers: { 'content-type': 'application/json', 'x-api-key': AI_KEY, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: AI_MODEL, max_tokens: 1200, temperature: 0, messages: [{ role: 'user', content }] }),
-    });
-    clearTimeout(timer);
-    const j = await r.json();
-    if (!r.ok) { console.error('AI error', r.status, j?.error?.message); return res.status(502).json({ error: 'AI reading failed' }); }
-    const text = (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+    let text = '';
+    if (GEMINI_KEY) { try { text = await askGemini(imgs, EXTRACT_PROMPT); } catch (e) { if (!AI_KEY) throw e; } }
+    if (!text && AI_KEY) text = await askClaude(imgs, EXTRACT_PROMPT);
     const m = text.match(/\{[\s\S]*\}/);
     if (!m) return res.status(502).json({ error: 'AI reading failed' });
     const data = JSON.parse(m[0]);
     const out = {};
     for (const k of ['contact_name','job_title','company','email','phone','other_phone','website','linkedin','address','raw_text'])
       out[k] = typeof data[k] === 'string' ? data[k].trim().slice(0, k === 'raw_text' ? 3000 : 300) : '';
+    console.log('AI read ok', JSON.stringify({ filled: Object.values(out).filter(Boolean).length - (out.raw_text ? 1 : 0) }));
     res.json(out);
   } catch (e) {
-    console.error('AI exception', e.message); res.status(502).json({ error: 'AI reading failed' });
+    console.error('AI reading failed', e.message); res.status(502).json({ error: 'AI reading failed' });
   }
 });
 

@@ -1,7 +1,7 @@
 /* Live business-card scanner: camera viewfinder, auto-capture when steady and sharp,
    front + back, QR/vCard detection, torch, and photo/gallery fallback. */
 (() => {
-  const CARD_RATIO = 1.65;           // width / height of the guide frame
+  let CARD_RATIO = 1.65;             // width / height of the guide frame (flips for vertical cards)
   const OUT_MAX = 2600;              // longest side of captured image
   const STEADY_FRAMES = 4;           // good frames (with tolerance) before auto-capture
 
@@ -83,7 +83,7 @@
       <video playsinline muted autoplay></video>
       <div class="shade"><div class="guide"><i></i><i></i><i></i><i></i><div class="meter"><b></b></div></div></div>
       <div class="top"><div class="side"><span class="sideName">Front of card</span><small class="sideSub">Step 1 of 2</small></div>
-        <div style="display:flex;gap:10px"><button class="ib torch" title="Light" aria-label="Light" style="display:none">⚡</button><button class="ib close" aria-label="Close">✕</button></div></div>
+        <div style="display:flex;gap:10px"><button class="ib orient" title="Vertical card" aria-label="Switch between horizontal and vertical card" style="width:auto;padding:0 12px;border-radius:22px;font-size:13px;font-weight:600">▯ Vertical card</button><button class="ib torch" title="Light" aria-label="Light" style="display:none">⚡</button><button class="ib close" aria-label="Close">✕</button></div></div>
       <div class="status">Starting camera…</div>
       <div class="qr">✓ QR code found</div>
       <div class="bottom"><button class="shutter" aria-label="Capture"></button>
@@ -185,13 +185,19 @@
     function layout() {
       const vw = root.clientWidth, vh = root.clientHeight;
       let w = Math.min(vw * 0.9, 560), h = w / CARD_RATIO;
-      if (h > vh * 0.5) { h = vh * 0.5; w = h * CARD_RATIO; }
+      const maxH = CARD_RATIO > 1 ? vh * 0.5 : vh * 0.62;
+      if (h > maxH) { h = maxH; w = h * CARD_RATIO; }
       G = { x: (vw - w) / 2, y: (vh - h) / 2 - vh * 0.04, w, h };
       Object.assign(guide.style, { left: G.x + 'px', top: G.y + 'px', width: G.w + 'px', height: G.h + 'px' });
       status.style.top = (G.y - 46) + 'px';
       q('.qr').style.top = (G.y + G.h + 26) + 'px';
     }
     layout(); window.addEventListener('resize', layout);
+    q('.orient').onclick = () => {
+      CARD_RATIO = CARD_RATIO > 1 ? 1 / 1.65 : 1.65;
+      q('.orient').textContent = CARD_RATIO > 1 ? '▯ Vertical card' : '▭ Horizontal card';
+      layout(); AH = Math.round(AW / CARD_RATIO); ac.height = AH; prev = prevCoarse = null; good = 0; peak *= 0.5; frontSig = null;
+    };
 
     // map guide rectangle (screen) to video pixels, with object-fit: cover
     function guideInVideo(margin = 0.05) {
@@ -204,7 +210,7 @@
     }
 
     // ----- frame analysis: sharpness (Laplacian variance), motion, contrast -----
-    const AW = 320, AH = Math.round(AW / CARD_RATIO);
+    const AW = 320; let AH = Math.round(AW / CARD_RATIO);
     const ac = document.createElement('canvas'); ac.width = AW; ac.height = AH;
     const actx = ac.getContext('2d', { willReadFrequently: true });
     let prev = null, prevCoarse = null, good = 0, peak = 0, frame = 0, busy = false, qrBusy = false, frontSig = null, lastG = null, mSmooth = 0;
