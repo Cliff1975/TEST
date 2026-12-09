@@ -336,6 +336,10 @@
   const cap = w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
 
   function parseCard(text) {
+    try { return parseCardInner(text); }
+    catch (e) { window.__diag && window.__diag('parse_error', { msg: String(e.message).slice(0, 200) }); return {}; }
+  }
+  function parseCardInner(text) {
     // split wide gaps (two-column cards) into separate lines; drop icon glyphs read as stray symbols
     let lines = text.split(/\n+/).flatMap(l => l.split(/\s{3,}|\t/))
       .map(l => l.replace(/[|•·©®™§¶«»“”"]+/g, ' ').replace(/^\s*(?:[^A-Za-z0-9+(\s]{1,2}|[A-Za-z@]\s(?=[+(\d]|[a-z0-9._-]+@|www|[a-z0-9-]+\.[a-z]{2,}))\s*/, '').replace(/\s{2,}/g, ' ').trim())
@@ -382,6 +386,7 @@
     const COMPANY = /\b(ltd|llc|l\.l\.c|fz|fze|fzco|fz-llc|inc|corp|corporation|group|holdings|capital|ventures|partners|bank|technologies|technology|tech|solutions|labs|systems|consulting|investments|fund|authority|government|university|company|co\.|mobility|international|global|enterprises|industries|studio|agency|association|council|chamber|ministry|department|network|angels|foundation|institute|academy|hub|media|health|energy|analytics|digital|logistics|robotics|ventures|trading|properties|realty|motors|airlines|airways|school|college|hospital|clinic|agency|partners)\b/i;
     const ADDR = /@|www\.|https?:|kedin|\d{4,}|tel\b|phone|mob|fax|p\.?o\.?\s?box|street|st\.|road|rd\.|tower|floor|level|suite|building|dubai|abu dhabi|sharjah|uae|united arab|canada|toronto|vancouver|montreal|ontario/i;
     const clean = lines.filter(l => !ADDR.test(l));
+    const isName = l => /^[A-Za-z][A-Za-z.'\-]+(\s[A-Za-z][A-Za-z.'\-]*){1,3}$/.test(l) && !TITLE.test(l) && !COMPANY.test(l) && l.length <= 40;
     const titleLine = clean.find(l => TITLE.test(l) && l.split(' ').length <= 8);
     if (titleLine) out.job_title = titleLine;
     const compLine = lines.find(l => COMPANY.test(l) && l !== titleLine && !/@|www\.|https?:|\d{4,}|level|floor|tower|street|road|box/i.test(l));
@@ -393,7 +398,6 @@
       if (guess) out.company = guess;
     }
     if (out.company) out.company = out.company.charAt(0).toUpperCase() + out.company.slice(1);
-    const isName = l => /^[A-Za-z][A-Za-z.'\-]+(\s[A-Za-z][A-Za-z.'\-]*){1,3}$/.test(l) && !TITLE.test(l) && !COMPANY.test(l) && l.length <= 40;
     let name = clean.find(l => isName(l) && l !== compLine);
     // prefer a name whose words appear in the email username
     if (out.email) {
