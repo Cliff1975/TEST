@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#d52b1e">
+<title>Share your GITEX contacts | Canada Startup Association</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><symbol id="maple" viewBox="-1 -1 2 1.7"><path d="M0-1 .12-.62.32-.72.26-.34.62-.5.55-.32.9-.28.78-.12.95.05.5.12.58.32.08.22.06.6-.06.6-.08.22-.58.32-.5.12-.95.05-.78-.12-.9-.28-.55-.32-.62-.5-.26-.34-.32-.72-.12-.62Z"/></symbol></svg>
+
+<header class="hero">
+  <svg class="bgleaf"><use href="#maple"/></svg>
+  <svg class="leaf"><use href="#maple"/></svg>
+  <div class="org">Canada Startup Association</div>
+  <h1>Share your GITEX contacts</h1>
+  <p>Tell us who you met so the Association can follow up and help you turn each meeting into an opportunity.</p>
+  <div class="badge">Canada Pavilion • Hall 44 • Stand H44-C15</div>
+</header>
+
+<main>
+  <!-- Access code -->
+  <section class="card" id="gate">
+    <h2>Enter your access code</h2>
+    <p class="sub">You'll find it in the message the Association sent you.</p>
+    <input type="text" id="code" autocomplete="off" autocapitalize="characters" placeholder="Access code">
+    <div class="msg" id="gateMsg"></div>
+    <button class="btn btn-primary" style="margin-top:14px" id="gateBtn">Continue</button>
+  </section>
+
+  <!-- About you -->
+  <section class="card hidden" id="aboutCard">
+    <h2><span class="step">1</span>About your startup</h2>
+    <p class="sub">We'll remember this on this phone for your next contact.</p>
+    <label for="startup">Startup name <span class="req">*</span></label>
+    <input type="text" id="startup" list="startups" autocomplete="organization">
+    <datalist id="startups"></datalist>
+    <label for="submitter">Your name</label>
+    <input type="text" id="submitter" autocomplete="name">
+    <button class="btn btn-primary" style="margin-top:16px" id="aboutBtn">Next</button>
+  </section>
+
+  <div id="whoBar" class="who hidden" style="margin-bottom:16px;background:#fff;box-shadow:var(--shadow)">
+    <span>Submitting for <b id="whoName"></b></span><a href="#" id="changeWho">Change</a>
+  </div>
+
+  <!-- Capture -->
+  <form id="form" class="hidden" novalidate>
+    <section class="card">
+      <h2><span class="step">2</span>Add the contact</h2>
+      <p class="sub">Scan their business card, or type the details in.</p>
+      <div class="choice">
+        <label class="btn btn-primary" style="margin:0" for="cardFile">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="4"/></svg>
+          Scan business card
+        </label>
+        <button type="button" class="btn btn-outline" id="manualBtn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>
+          Type it in
+        </button>
+      </div>
+      <input type="file" id="cardFile" accept="image/*" capture="environment" class="hidden">
+      <div class="progress" id="prog"><div></div></div>
+      <div class="note hidden" id="scanNote"></div>
+      <div class="preview" id="preview"><img id="previewImg" alt="Business card"></div>
+
+      <div id="fields" class="hidden">
+        <div class="row">
+          <div><label for="contact_name">Full name <span class="req">*</span></label><input type="text" id="contact_name" name="contact_name"></div>
+          <div><label for="job_title">Job title</label><input type="text" id="job_title" name="job_title"></div>
+        </div>
+        <label for="company">Company / organisation</label><input type="text" id="company" name="company">
+        <div class="row">
+          <div><label for="email">Email</label><input type="email" id="email" name="email" inputmode="email"></div>
+          <div><label for="phone">Phone</label><input type="tel" id="phone" name="phone" inputmode="tel"></div>
+        </div>
+        <div class="row">
+          <div><label for="website">Website</label><input type="text" id="website" name="website" inputmode="url"></div>
+          <div><label for="linkedin">LinkedIn</label><input type="text" id="linkedin" name="linkedin" inputmode="url"></div>
+        </div>
+        <p class="note">Please add at least an email or a phone number. Check scanned details before saving.</p>
+      </div>
+    </section>
+
+    <section class="card hidden" id="outcomeCard">
+      <h2><span class="step">3</span>How did the meeting go?</h2>
+      <label>Who are they?</label>
+      <div class="chips" id="typeChips"></div>
+      <label for="outcome">Meeting outcome <span class="req">*</span></label>
+      <textarea id="outcome" name="meeting_outcome" placeholder="e.g. Interested in a pilot in Q1, asked for our deck and pricing. Wants a follow-up call next week."></textarea>
+      <label>How can the Association help?</label>
+      <div class="chips" id="supportChips"></div>
+      <label>Follow-up priority</label>
+      <div class="chips" id="prioChips"></div>
+      <label class="consent"><input type="checkbox" id="consent"> <span>This contact agreed to share their details with the Canada Startup Association so we can follow up. <span class="req">*</span></span></label>
+      <div class="msg" id="formMsg"></div>
+      <button class="btn btn-primary" style="margin-top:16px" id="saveBtn" type="submit">Save contact</button>
+    </section>
+  </form>
+
+  <section class="card success hidden" id="done">
+    <div class="tick">✓</div>
+    <h2 style="color:var(--ink)">Contact saved</h2>
+    <p class="sub">Thank you. The Association team can now see this contact.</p>
+    <button class="btn btn-primary" id="againBtn">Add another contact</button>
+  </section>
+</main>
+
+<footer>
+  Questions? <a href="mailto:connect@canadastartups.co">connect@canadastartups.co</a> · <a href="tel:+18666547197">+1 866 654 7197</a><br>
+  Details are shared only with the Canada Startup Association team.
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
